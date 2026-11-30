@@ -452,7 +452,7 @@ function setCoursewareInput(el: unknown, idx: number) {
 }
 function getCoursewareInput(idx: number) { return coursewareInputMap.get(idx) }
 
-// 批量上传队列：每个视频一个条目，可单独绑定缩略图/课件；文件级并发上传
+// 批量上传队列：每个视频一个条目，可单独绑定缩略图/课件；串行上传
 interface UploadItem {
   video: File
   thumb: File | null
@@ -461,7 +461,6 @@ interface UploadItem {
   progress: number
   phase: 'upload' | 'process'
   phaseLabel: string
-  sort: number // 入队时预分配，并行完成后的顺序与队列一致
 }
 const uploadItems = reactive<UploadItem[]>([])
 
@@ -503,12 +502,6 @@ function onVideoPick(e: Event) {
     if (uploadItems.some(i => i.video.name === f.name && i.video.size === f.size && i.status !== 'error')) {
       continue
     }
-    // 入队时预分配 sort：取「课程已有视频 + 队列已分配」的最大值 + 1，
-    // 并行上传完成顺序不确定时仍保证课程内视频顺序与入队顺序一致
-    const maxSort = Math.max(
-      form.videos.length ? Math.max(...form.videos.map((v) => v.sort)) : 0,
-      uploadItems.length ? Math.max(...uploadItems.map((i) => i.sort)) : 0
-    )
     uploadItems.push({
       video: f,
       thumb: null,
@@ -516,8 +509,7 @@ function onVideoPick(e: Event) {
       status: 'pending',
       progress: 0,
       phase: 'upload',
-      phaseLabel: '',
-      sort: maxSort + 1
+      phaseLabel: ''
     })
   }
   target.value = ''
@@ -550,18 +542,16 @@ function coursewareExt(url: string): string {
   return m ? m[1].toUpperCase() : ''
 }
 
-// 并发上传整个队列（文件级并发 2：打满浏览器同源 6 连接；单个文件内部分片另有 3 路并发）。
-// 单个失败标记可重试、不阻断其他任务；用户中断则停止整个队列。
-const FILE_CONCURRENCY = 2
+// 串行上传整个队列：单个失败标记可重试、不阻断后续；用户中断则停止队列
 async function doUpload() {
   const queue = uploadItems.filter(i => i.status === 'pending' || i.status === 'error')
   if (!queue.length) return
   uploading.value = true
   abortController = new AbortController()
 
-  const worker = async () => {
-    while (queue.length && !abortController!.signal.aborted) {
-      const item = queue.shift()!
+  try {
+    for (const item of queue) {
+      if (abortController.signal.aborted) break
       item.status = 'uploading'
       item.progress = 0
       let videoRes: UploadVideoRes | undefined
@@ -573,7 +563,7 @@ async function doUpload() {
         videoRes = await uploadFileChunked(item.video, {
           type: 'video',
           thumbnail: item.thumb,
-          signal: abortController!.signal,
+          signal: abortController.signal,
           onProgress: (p) => {
             item.progress = p.percent
             item.phase = p.phase === 'uploading' ? 'upload' : 'process'
@@ -583,13 +573,13 @@ async function doUpload() {
           }
         })
 
-        // 2. 课件（可选，分片 + 断点续传；LibreOffice 转换在服务端按 maxConcurrency 排队）
+        // 2. 课件（可选，分片 + 断点续传）
         if (item.courseware) {
           item.phaseLabel = '上传课件中'
           item.progress = 0
           coursewareRes = await uploadFileChunked(item.courseware, {
             type: 'courseware',
-            signal: abortController!.signal,
+            signal: abortController.signal,
             onProgress: (p) => {
               item.progress = p.percent
               item.phase = p.phase === 'uploading' ? 'upload' : 'process'
@@ -600,7 +590,8 @@ async function doUpload() {
           })
         }
 
-        // 3. 合并结果到 form.videos（sort 已在入队时预分配）
+        // 3. 合并结果到 form.videos
+        const nextSort = form.videos.length ? Math.max(...form.videos.map((v) => v.sort)) + 1 : 1
         form.videos.push({
           url: videoRes.url,
           thumbnail: videoRes.thumbnail,
@@ -610,28 +601,22 @@ async function doUpload() {
           coursewarePages: '',
           title: item.video.name.replace(/\.[^.]+$/, ''),
           description: '',
-          sort: item.sort,
+          sort: nextSort,
           duration: videoRes.duration
         })
         item.status = 'done'
       } catch (e: unknown) {
-        // 用户主动中断：当前项标记可重试，退出本 worker（另一 worker 也会因 aborted 停止）
+        // 用户主动中断：静默退出整个队列（请求拦截器已忽略 CanceledError 的 toast）
         const name = (e as { name?: string })?.name
         const code = (e as { code?: string })?.code
         if (name === 'AbortError' || name === 'CanceledError' || code === 'ERR_CANCELED') {
           item.status = item.progress > 0 ? 'error' : 'pending'
-          return
+          break
         }
-        // 单个文件失败：标记可重试，本 worker 继续取下一个任务
+        // 单个文件失败：标记可重试，继续后续文件
         item.status = 'error'
       }
     }
-  }
-
-  try {
-    await Promise.all(
-      Array.from({ length: Math.min(FILE_CONCURRENCY, queue.length) }, () => worker())
-    )
   } finally {
     uploading.value = false
     abortController = null
@@ -860,74 +845,28 @@ function onDurationImportPick(e: Event) {
   color: #e6a23c;
   font-size: 12px;
 }
-
-/* 批量上传弹窗样式 */
-.upload-empty {
-  text-align: center;
-  padding: 24px 0;
-  .format-tip {
-    display: block;
-    margin: 10px 0 0;
-  }
-}
-.upload-toolbar {
-  display: flex;
-  align-items: center;
-  margin-bottom: 10px;
-}
-.upload-list {
-  max-height: 340px;
-  overflow-y: auto;
-}
-.upload-item {
-  border: 1px solid #ebeef5;
-  border-radius: 6px;
-  padding: 10px 12px;
-  margin-bottom: 10px;
-  &.is-error {
-    border-color: #f56c6c;
-  }
-  .item-head {
+.upload-progress {
+  width: 100%;
+  .progress-head {
     display: flex;
     align-items: center;
-    gap: 8px;
-    .item-index {
-      color: #909399;
-      font-size: 12px;
-    }
-    .item-name {
-      flex: 1;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-size: 13px;
-      color: #303133;
-    }
-    .item-size {
-      color: #909399;
-      font-size: 12px;
-      white-space: nowrap;
-    }
+    justify-content: space-between;
+    margin-bottom: 6px;
   }
-  .item-progress {
-    margin-top: 8px;
-    .progress-label {
-      display: block;
-      font-size: 12px;
-      color: #606266;
-      margin-bottom: 4px;
-    }
+  .progress-label {
+    font-size: 13px;
+    color: #303133;
   }
-  .item-binds {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 8px;
-    .format-tip {
-      margin-left: 0;
-    }
+  .progress-percent {
+    font-size: 13px;
+    color: #409eff;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .progress-hint {
+    margin-top: 6px;
+    font-size: 12px;
+    color: #909399;
   }
 }
 .cover-tip {
