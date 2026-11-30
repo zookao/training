@@ -174,56 +174,58 @@
       </template>
     </el-dialog>
 
-    <!-- 上传视频 -->
-    <el-dialog v-model="uploadVisible" title="添加视频" width="560px" @closed="resetUpload">
-      <el-form label-width="90px">
-        <el-form-item label="视频文件" required>
-          <input ref="videoInputRef" type="file" accept="video/mp4,video/webm,.mp4,.webm" style="display: none" @change="onVideoPick" />
-          <el-button :disabled="uploading" @click="videoInputRef?.click()">选择视频</el-button>
-          <span class="file-name">{{ uploadState.videoName }}</span>
-          <span v-if="videoSizeText" class="file-size">{{ videoSizeText }}</span>
-          <span class="format-tip">仅支持 MP4/WebM（浏览器可播放格式）</span>
-        </el-form-item>
-        <el-form-item label="缩略图">
-          <input ref="thumbInputRef" type="file" accept="image/*" style="display: none" @change="onThumbPick" />
-          <el-button :disabled="uploading" @click="thumbInputRef?.click()">选择缩略图</el-button>
-          <span class="file-name">{{ uploadState.thumbName }}</span>
-          <span class="format-tip">不上传则自动截取视频封面</span>
-        </el-form-item>
-        <el-form-item label="课件">
-          <input ref="coursewareInputRef" type="file" accept=".pptx,.ppt,.odp,.fodp" style="display: none" @change="onCoursewarePick" />
-          <el-button :disabled="uploading" @click="coursewareInputRef?.click()">选择课件</el-button>
-          <span class="file-name">{{ uploadState.coursewareName }}</span>
-          <span v-if="coursewareSizeText" class="file-size">{{ coursewareSizeText }}</span>
-          <span class="format-tip">支持 PPTX/PPT/ODP/FODP</span>
-        </el-form-item>
-        <el-form-item v-if="uploading" label="上传进度">
-          <div class="upload-progress">
-            <div class="progress-head">
-              <span class="progress-label">{{ uploadPhase.label }}</span>
-              <span class="progress-percent">
-                <template v-if="uploadPhase.phase === 'process'">处理中…</template>
-                <template v-else>{{ uploadState.progress }}%</template>
-              </span>
+    <!-- 上传视频（支持批量：队列串行上传，每个视频可单独配缩略图/课件） -->
+    <el-dialog v-model="uploadVisible" title="添加视频" width="720px" @closed="resetUpload">
+      <input ref="videoInputRef" type="file" accept="video/mp4,video/webm,.mp4,.webm" multiple style="display: none" @change="onVideoPick" />
+      <div v-if="!uploadItems.length" class="upload-empty">
+        <el-button type="primary" @click="videoInputRef?.click()">选择视频（可多选）</el-button>
+        <div class="format-tip">仅支持 MP4/WebM（浏览器可播放格式），可一次选择多个</div>
+      </div>
+      <template v-else>
+        <div class="upload-toolbar">
+          <el-button size="small" :disabled="uploading" @click="videoInputRef?.click()">继续添加</el-button>
+          <span class="format-tip">支持断点续传，中断后可重新上传继续</span>
+        </div>
+        <div class="upload-list">
+          <div v-for="(item, idx) in uploadItems" :key="idx" class="upload-item" :class="{ 'is-error': item.status === 'error' }">
+            <div class="item-head">
+              <span class="item-index">#{{ idx + 1 }}</span>
+              <span class="item-name" :title="item.video.name">{{ item.video.name }}</span>
+              <span class="item-size">{{ formatSize(item.video.size) }}</span>
+              <el-tag v-if="item.status === 'pending'" size="small" type="info">等待</el-tag>
+              <el-tag v-else-if="item.status === 'uploading'" size="small" type="warning">上传中</el-tag>
+              <el-tag v-else-if="item.status === 'done'" size="small" type="success">完成</el-tag>
+              <el-tag v-else-if="item.status === 'error'" size="small" type="danger">失败（可重试）</el-tag>
+              <el-button v-if="!uploading && item.status !== 'done'" size="small" text type="danger" @click="removeUploadItem(idx)">移除</el-button>
             </div>
-            <el-progress
-              :percentage="uploadState.progress"
-              :indeterminate="uploadPhase.phase === 'process'"
-              :show-text="false"
-              :stroke-width="10"
-            />
-            <div class="progress-hint">
-              <span v-if="uploadPhase.phase === 'upload'">支持断点续传，中断或刷新后可继续上传</span>
-              <span v-else>后处理中，请勿关闭页面</span>
+            <div v-if="item.status === 'uploading'" class="item-progress">
+              <span class="progress-label">{{ item.phaseLabel }}</span>
+              <el-progress
+                :percentage="item.progress"
+                :indeterminate="item.phase === 'process'"
+                :show-text="false"
+                :stroke-width="8"
+              />
+            </div>
+            <div class="item-binds">
+              <input :ref="el => setThumbInput(el, idx)" type="file" accept="image/*" style="display: none" @change="onThumbPick($event, idx)" />
+              <input :ref="el => setCoursewareInput(el, idx)" type="file" accept=".pptx,.ppt,.odp,.fodp" style="display: none" @change="onCoursewarePick($event, idx)" />
+              <el-button size="small" :disabled="uploading || item.status === 'done'" @click="getThumbInput(idx)?.click()">
+                {{ item.thumb ? `缩略图：${item.thumb.name}` : '选择缩略图' }}
+              </el-button>
+              <el-button size="small" :disabled="uploading || item.status === 'done'" @click="getCoursewareInput(idx)?.click()">
+                {{ item.courseware ? `课件：${item.courseware.name}` : '选择课件' }}
+              </el-button>
+              <span v-if="!item.thumb && !item.courseware" class="format-tip">缩略图不选则自动截取封面；课件可选</span>
             </div>
           </div>
-        </el-form-item>
-      </el-form>
+        </div>
+      </template>
       <template #footer>
         <el-button @click="uploadVisible = false" :disabled="uploading">取消</el-button>
         <el-button v-if="uploading" type="danger" plain @click="cancelUpload">中断上传</el-button>
-        <el-button type="primary" :loading="uploading" :disabled="!uploadState.video" @click="doUpload">
-          {{ uploading ? '上传中…' : '上传' }}
+        <el-button type="primary" :loading="uploading" :disabled="!uploadItems.length" @click="doUpload">
+          {{ uploading ? `上传中（${uploadDoneCount}/${uploadItems.length}）` : '上传' }}
         </el-button>
       </template>
     </el-dialog>
@@ -439,20 +441,32 @@ async function handleCoverUpload(option: { file: File }) {
 const uploadVisible = ref(false)
 const uploading = ref(false)
 const videoInputRef = ref<HTMLInputElement>()
-const thumbInputRef = ref<HTMLInputElement>()
-const coursewareInputRef = ref<HTMLInputElement>()
-const uploadState = reactive<{
-  video: File | null
-  videoName: string
-  thumb: File | null
-  thumbName: string
-  courseware: File | null
-  coursewareName: string
-  progress: number
-}>({ video: null, videoName: '', thumb: null, thumbName: '', courseware: null, coursewareName: '', progress: 0 })
+const thumbInputMap = new Map<number, HTMLInputElement>()
+const coursewareInputMap = new Map<number, HTMLInputElement>()
+function setThumbInput(el: unknown, idx: number) {
+  if (el) thumbInputMap.set(idx, el as HTMLInputElement)
+}
+function getThumbInput(idx: number) { return thumbInputMap.get(idx) }
+function setCoursewareInput(el: unknown, idx: number) {
+  if (el) coursewareInputMap.set(idx, el as HTMLInputElement)
+}
+function getCoursewareInput(idx: number) { return coursewareInputMap.get(idx) }
 
-// 分片上传阶段：phase 标识上传/后处理，label 描述当前操作
-const uploadPhase = ref<{ phase: 'upload' | 'process'; label: string }>({ phase: 'upload', label: '' })
+// 批量上传队列：每个视频一个条目，可单独绑定缩略图/课件；文件级并发上传
+interface UploadItem {
+  video: File
+  thumb: File | null
+  courseware: File | null
+  status: 'pending' | 'uploading' | 'done' | 'error'
+  progress: number
+  phase: 'upload' | 'process'
+  phaseLabel: string
+  sort: number // 入队时预分配，并行完成后的顺序与队列一致
+}
+const uploadItems = reactive<UploadItem[]>([])
+
+const uploadDoneCount = computed(() => uploadItems.filter(i => i.status === 'done').length)
+
 // 取消控制器（中断上传）
 let abortController: AbortController | null = null
 
@@ -463,23 +477,13 @@ function formatSize(bytes: number): string {
   const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
   return `${(bytes / Math.pow(1024, i)).toFixed(1)} ${units[i]}`
 }
-const videoSizeText = computed(() => (uploadState.video ? formatSize(uploadState.video.size) : ''))
-const coursewareSizeText = computed(() =>
-  uploadState.courseware ? formatSize(uploadState.courseware.size) : ''
-)
 
 function resetUpload() {
-  uploadState.video = null
-  uploadState.videoName = ''
-  uploadState.thumb = null
-  uploadState.thumbName = ''
-  uploadState.courseware = null
-  uploadState.coursewareName = ''
-  uploadState.progress = 0
-  uploadPhase.value = { phase: 'upload', label: '' }
+  uploadItems.splice(0)
+  thumbInputMap.clear()
+  coursewareInputMap.clear()
+  abortController = null
   if (videoInputRef.value) videoInputRef.value.value = ''
-  if (thumbInputRef.value) thumbInputRef.value.value = ''
-  if (coursewareInputRef.value) coursewareInputRef.value.value = ''
 }
 function openUpload() {
   resetUpload()
@@ -487,34 +491,57 @@ function openUpload() {
 }
 function onVideoPick(e: Event) {
   const target = e.target as HTMLInputElement
-  const f = target.files?.[0]
-  if (!f) return
-  // 仅允许浏览器 <video> 原生可播放的容器格式：MP4 / WebM
-  if (!/\.(mp4|webm)$/i.test(f.name)) {
-    ElMessage.error('不支持的视频格式，仅支持 MP4/WebM（浏览器可播放格式）')
-    target.value = ''
-    return
+  const files = target.files
+  if (!files?.length) return
+  for (const f of Array.from(files)) {
+    // 仅允许浏览器 <video> 原生可播放的容器格式：MP4 / WebM
+    if (!/\.(mp4|webm)$/i.test(f.name)) {
+      ElMessage.error(`「${f.name}」不是支持的视频格式，仅支持 MP4/WebM（浏览器可播放格式）`)
+      continue
+    }
+    // 跳过重复选择同一文件（同名同大小）
+    if (uploadItems.some(i => i.video.name === f.name && i.video.size === f.size && i.status !== 'error')) {
+      continue
+    }
+    // 入队时预分配 sort：取「课程已有视频 + 队列已分配」的最大值 + 1，
+    // 并行上传完成顺序不确定时仍保证课程内视频顺序与入队顺序一致
+    const maxSort = Math.max(
+      form.videos.length ? Math.max(...form.videos.map((v) => v.sort)) : 0,
+      uploadItems.length ? Math.max(...uploadItems.map((i) => i.sort)) : 0
+    )
+    uploadItems.push({
+      video: f,
+      thumb: null,
+      courseware: null,
+      status: 'pending',
+      progress: 0,
+      phase: 'upload',
+      phaseLabel: '',
+      sort: maxSort + 1
+    })
   }
-  uploadState.video = f
-  uploadState.videoName = f.name
+  target.value = ''
 }
-function onThumbPick(e: Event) {
+function onThumbPick(e: Event, idx: number) {
   const f = (e.target as HTMLInputElement).files?.[0]
-  if (f) {
-    uploadState.thumb = f
-    uploadState.thumbName = f.name
-  }
+  if (f && uploadItems[idx]) uploadItems[idx].thumb = f
+  ;(e.target as HTMLInputElement).value = ''
 }
-function onCoursewarePick(e: Event) {
+function onCoursewarePick(e: Event, idx: number) {
   const f = (e.target as HTMLInputElement).files?.[0]
   if (f) {
     if (!/\.(pptx|ppt|odp|fodp)$/i.test(f.name)) {
       ElMessage.error('仅支持 PPTX/PPT/ODP/FODP 格式课件')
       return
     }
-    uploadState.courseware = f
-    uploadState.coursewareName = f.name
+    if (uploadItems[idx]) uploadItems[idx].courseware = f
   }
+  ;(e.target as HTMLInputElement).value = ''
+}
+function removeUploadItem(idx: number) {
+  uploadItems.splice(idx, 1)
+  thumbInputMap.delete(idx)
+  coursewareInputMap.delete(idx)
 }
 
 // 从课件 URL 提取大写扩展名（如 PPTX/PPT/ODP/FODP），用于表格标签展示
@@ -522,83 +549,103 @@ function coursewareExt(url: string): string {
   const m = url.match(/\.(pptx|ppt|odp|fodp)$/i)
   return m ? m[1].toUpperCase() : ''
 }
+
+// 并发上传整个队列（文件级并发 2：打满浏览器同源 6 连接；单个文件内部分片另有 3 路并发）。
+// 单个失败标记可重试、不阻断其他任务；用户中断则停止整个队列。
+const FILE_CONCURRENCY = 2
 async function doUpload() {
-  if (!uploadState.video) return
+  const queue = uploadItems.filter(i => i.status === 'pending' || i.status === 'error')
+  if (!queue.length) return
   uploading.value = true
   abortController = new AbortController()
 
-  let videoRes: UploadVideoRes | undefined
-  let coursewareRes: UploadVideoRes | undefined
+  const worker = async () => {
+    while (queue.length && !abortController!.signal.aborted) {
+      const item = queue.shift()!
+      item.status = 'uploading'
+      item.progress = 0
+      let videoRes: UploadVideoRes | undefined
+      let coursewareRes: UploadVideoRes | undefined
 
-  try {
-    // 1. 视频（必需，分片 + 断点续传），缩略图随 merge 一并提交
-    uploadPhase.value = { phase: 'upload', label: '上传视频中' }
-    uploadState.progress = 0
-    videoRes = await uploadFileChunked(uploadState.video, {
-      type: 'video',
-      thumbnail: uploadState.thumb,
-      signal: abortController.signal,
-      onProgress: (p) => {
-        uploadState.progress = p.percent
-        uploadPhase.value = {
-          phase: p.phase === 'uploading' ? 'upload' : 'process',
-          label:
-            p.phase === 'uploading'
+      try {
+        // 1. 视频（必需，分片 + 断点续传），缩略图随 merge 一并提交
+        item.phaseLabel = '上传视频中'
+        videoRes = await uploadFileChunked(item.video, {
+          type: 'video',
+          thumbnail: item.thumb,
+          signal: abortController!.signal,
+          onProgress: (p) => {
+            item.progress = p.percent
+            item.phase = p.phase === 'uploading' ? 'upload' : 'process'
+            item.phaseLabel = p.phase === 'uploading'
               ? '上传视频中'
               : '视频处理中（解析时长 / 生成缩略图）'
-        }
-      }
-    })
+          }
+        })
 
-    // 2. 课件（可选，分片 + 断点续传）
-    if (uploadState.courseware) {
-      uploadPhase.value = { phase: 'upload', label: '上传课件中' }
-      uploadState.progress = 0
-      coursewareRes = await uploadFileChunked(uploadState.courseware, {
-        type: 'courseware',
-        signal: abortController.signal,
-        onProgress: (p) => {
-          uploadState.progress = p.percent
-          uploadPhase.value = {
-            phase: p.phase === 'uploading' ? 'upload' : 'process',
-            label:
-              p.phase === 'uploading'
+        // 2. 课件（可选，分片 + 断点续传；LibreOffice 转换在服务端按 maxConcurrency 排队）
+        if (item.courseware) {
+          item.phaseLabel = '上传课件中'
+          item.progress = 0
+          coursewareRes = await uploadFileChunked(item.courseware, {
+            type: 'courseware',
+            signal: abortController!.signal,
+            onProgress: (p) => {
+              item.progress = p.percent
+              item.phase = p.phase === 'uploading' ? 'upload' : 'process'
+              item.phaseLabel = p.phase === 'uploading'
                 ? '上传课件中'
                 : '课件处理中（LibreOffice 转 PDF，可能耗时数分钟）'
-          }
+            }
+          })
         }
-      })
-    }
 
-    // 3. 合并结果到 form.videos
-    const nextSort = form.videos.length ? Math.max(...form.videos.map((v) => v.sort)) + 1 : 1
-    const v: VideoItem = {
-      url: videoRes.url,
-      thumbnail: videoRes.thumbnail,
-      courseware: coursewareRes?.courseware || '',
-      coursewarePdf: coursewareRes?.coursewarePdf || '',
-      coursewarePageCount: coursewareRes?.coursewarePageCount || 0,
-      coursewarePages: '',
-      title: uploadState.video.name.replace(/\.[^.]+$/, ''),
-      description: '',
-      sort: nextSort,
-      duration: videoRes.duration
+        // 3. 合并结果到 form.videos（sort 已在入队时预分配）
+        form.videos.push({
+          url: videoRes.url,
+          thumbnail: videoRes.thumbnail,
+          courseware: coursewareRes?.courseware || '',
+          coursewarePdf: coursewareRes?.coursewarePdf || '',
+          coursewarePageCount: coursewareRes?.coursewarePageCount || 0,
+          coursewarePages: '',
+          title: item.video.name.replace(/\.[^.]+$/, ''),
+          description: '',
+          sort: item.sort,
+          duration: videoRes.duration
+        })
+        item.status = 'done'
+      } catch (e: unknown) {
+        // 用户主动中断：当前项标记可重试，退出本 worker（另一 worker 也会因 aborted 停止）
+        const name = (e as { name?: string })?.name
+        const code = (e as { code?: string })?.code
+        if (name === 'AbortError' || name === 'CanceledError' || code === 'ERR_CANCELED') {
+          item.status = item.progress > 0 ? 'error' : 'pending'
+          return
+        }
+        // 单个文件失败：标记可重试，本 worker 继续取下一个任务
+        item.status = 'error'
+      }
     }
-    form.videos.push(v)
-    ElMessage.success('视频已添加')
-    uploadVisible.value = false
-  } catch (e: unknown) {
-    // 用户主动中断：静默（请求拦截器已忽略 CanceledError 的 toast）
-    const name = (e as { name?: string })?.name
-    const code = (e as { code?: string })?.code
-    if (name === 'AbortError' || name === 'CanceledError' || code === 'ERR_CANCELED') {
-      ElMessage.info('已中断上传，可重新点击「上传」续传')
-    }
-    /* 其他错误由 request 拦截器统一 toast */
+  }
+
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(FILE_CONCURRENCY, queue.length) }, () => worker())
+    )
   } finally {
     uploading.value = false
     abortController = null
-    uploadPhase.value = { phase: 'upload', label: '' }
+    // 汇总提示
+    const done = uploadItems.filter(i => i.status === 'done').length
+    const failed = uploadItems.filter(i => i.status === 'error').length
+    if (done && !failed) {
+      ElMessage.success(`全部 ${done} 个视频已添加`)
+      uploadVisible.value = false
+    } else if (done && failed) {
+      ElMessage.warning(`${done} 个成功，${failed} 个失败，可点击「上传」重试失败项`)
+    } else if (failed && !done) {
+      ElMessage.error('全部上传失败，请检查后重试')
+    }
   }
 }
 
@@ -813,28 +860,74 @@ function onDurationImportPick(e: Event) {
   color: #e6a23c;
   font-size: 12px;
 }
-.upload-progress {
-  width: 100%;
-  .progress-head {
+
+/* 批量上传弹窗样式 */
+.upload-empty {
+  text-align: center;
+  padding: 24px 0;
+  .format-tip {
+    display: block;
+    margin: 10px 0 0;
+  }
+}
+.upload-toolbar {
+  display: flex;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.upload-list {
+  max-height: 340px;
+  overflow-y: auto;
+}
+.upload-item {
+  border: 1px solid #ebeef5;
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  &.is-error {
+    border-color: #f56c6c;
+  }
+  .item-head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    margin-bottom: 6px;
+    gap: 8px;
+    .item-index {
+      color: #909399;
+      font-size: 12px;
+    }
+    .item-name {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 13px;
+      color: #303133;
+    }
+    .item-size {
+      color: #909399;
+      font-size: 12px;
+      white-space: nowrap;
+    }
   }
-  .progress-label {
-    font-size: 13px;
-    color: #303133;
+  .item-progress {
+    margin-top: 8px;
+    .progress-label {
+      display: block;
+      font-size: 12px;
+      color: #606266;
+      margin-bottom: 4px;
+    }
   }
-  .progress-percent {
-    font-size: 13px;
-    color: #409eff;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-  .progress-hint {
-    margin-top: 6px;
-    font-size: 12px;
-    color: #909399;
+  .item-binds {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+    .format-tip {
+      margin-left: 0;
+    }
   }
 }
 .cover-tip {
